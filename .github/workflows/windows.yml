@@ -1,0 +1,49 @@
+name: Windows x64 Build and Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original artwork and generate assets
+        run: |
+          python -m pip install Pillow==11.3.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/prepare_badges.py
+      - name: Compile native x64 EXE
+        shell: pwsh
+        run: |
+          $version = "0.1.${{ github.run_number }}"
+          cmake -S . -B build -A x64 "-DAPP_VERSION=$version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item build/Release/HanEngOverlay.exe dist/
+          $hash = (Get-FileHash dist/HanEngOverlay.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{version=$version;sha256=$hash} | ConvertTo-Json | Set-Content dist/update.json -Encoding utf8NoBOM
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HanEngOverlay-Windows-x64
+          path: dist/
+          if-no-files-found: error
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:VERSION" dist/HanEngOverlay.exe dist/update.json --target "${{ github.sha }}" --title "HanEng Overlay Windows $env:VERSION" --notes "Native x64 build. Windows 11 26H2 runtime and update testing pending." --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
