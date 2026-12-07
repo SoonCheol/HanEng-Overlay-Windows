@@ -32,14 +32,34 @@ mask=Image.new('L',(N,N)); ImageDraw.Draw(mask).ellipse((0,0,N-1,N-1),fill=255)
 out=root/'generated';out.mkdir(exist_ok=True)
 lines=['#pragma once','constexpr int BADGE_N=96;']
 for name,im in [('ko',ko),('en',us)]:
-    im.putalpha(mask)
-    im=im.resize((96,96),Image.Resampling.LANCZOS)
+    # Preserve the tray/application icon; add borders only to the cursor badges.
+    if name=='ko':
+        app=im.copy()
+        app.putalpha(mask)
+        app.resize((96,96),Image.Resampling.LANCZOS).save(out/'app.ico',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(96,96)])
+    # Equal high-contrast rings, each 7.5% of the outer diameter.
+    # At the default 20px display size each ring is about 1.5px thick.
+    ring=round(N*0.075)
+    canvas=Image.new('RGBA',(N,N),(0,0,0,0))
+    draw=ImageDraw.Draw(canvas)
+    draw.ellipse((0,0,N-1,N-1),fill=(0,0,0,255))
+    draw.ellipse((ring,ring,N-1-ring,N-1-ring),fill=(255,255,255,255))
+    inset=2*ring
+    inner=N-2*inset
+    flag_image=im.resize((inner,inner),Image.Resampling.LANCZOS)
+    inner_mask=Image.new('L',(inner,inner))
+    ImageDraw.Draw(inner_mask).ellipse((0,0,inner-1,inner-1),fill=255)
+    canvas.paste(flag_image,(inset,inset),inner_mask)
+    # Check the ring order and transparency before downsampling.
+    assert canvas.getpixel((N//2,ring//2))==(0,0,0,255)
+    assert canvas.getpixel((N//2,ring+ring//2))==(255,255,255,255)
+    assert canvas.getpixel((0,0))[3]==0
+    im=canvas.resize((96,96),Image.Resampling.LANCZOS)
     vals=[]
     for r,g,b,a in im.getdata():
         vals.extend((round(b*a/255),round(g*a/255),round(r*a/255),a))
     lines.append('constexpr unsigned char badge_'+name+'[] = {')
     for i in range(0,len(vals),32): lines.append(','.join(map(str,vals[i:i+32]))+',')
     lines.append('};')
-    if name=='ko': im.save(out/'app.ico',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(96,96)])
 (out/'badges.h').write_text('\n'.join(lines),encoding='ascii')
-print('Original SHA-256 verified; unrotated crop and circular assets generated.')
+print('Original SHA-256 verified; unrotated crop and double-bordered cursor assets generated.')
