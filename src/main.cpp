@@ -25,7 +25,11 @@ HANDLE exitEvent,updateProcess;
 std::atomic<bool> stop{false};
 std::atomic<int> language{-1};
 int logicalSize=20,offsetX=18,offsetY=24,opacity=255;
-bool enabled=true,autoUpdate=true,avoidTooltips=true;
+bool enabled=true,autoUpdate=true,avoidTooltips=true,integratedMode=true;
+struct SystemCursorBackup { DWORD id; HCURSOR original; };
+std::vector<SystemCursorBackup> systemCursorBackups;
+bool systemCursorsActive=false;
+int activeCursorLanguage=-1;
 UINT taskbarCreated;
 int lastAvoidCandidate=0;
 ULONGLONG lastTooltipScan=0;
@@ -117,6 +121,245 @@ bool DrawBadge(int lang,int size,POINT pos){
     SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);ReleaseDC(nullptr,dc);
     return ok!=FALSE;
 }
+
+bool ReadMaskBits(HBITMAP bitmap,int width,int height,std::vector<BYTE>& bits,int& stride){
+    if(!bitmap||width<=0||height<=0)return false;
+    stride=((width+31)/32)*4;
+    bits.assign(static_cast<size_t>(stride)*height,0);
+    struct OneBitInfo { BITMAPINFOHEADER header; RGBQUAD colors[2]; } info{};
+    info.header.biSize=sizeof(BITMAPINFOHEADER);
+    info.header.biWidth=width;
+    info.header.biHeight=height;
+    info.header.biPlanes=1;
+    info.header.biBitCount=1;
+    info.header.biCompression=BI_RGB;
+    info.header.biClrUsed=2;
+    info.colors[0]={0,0,0,0};
+    info.colors[1]={255,255,255,0};
+    HDC dc=GetDC(nullptr);
+    if(!dc)return false;
+    int rows=GetDIBits(dc,bitmap,0,static_cast<UINT>(height),bits.data(),reinterpret_cast<BITMAPINFO*>(&info),DIB_RGB_COLORS);
+    ReleaseDC(nullptr,dc);
+    return rows==height;
+}
+bool GetMaskPixel(const std::vector<BYTE>& bits,int stride,int width,int height,int x,int y){
+    if(x<0||x>=width||y<0||y>=height)return true;
+    int row=height-1-y; // GetDIBits with a positive height returns bottom-up rows.
+    return (bits[static_cast<size_t>(row)*stride+x/8]&(0x80>>(x&7)))!=0;
+}
+HCURSOR CreateCursorWithBadge(HCURSOR original,int lang){
+    if(!original)return nullptr;
+    ICONINFO sourceInfo{};
+    if(!GetIconInfo(original,&sourceInfo))return nullptr;
+    BITMAP colorBm{},maskBm{};
+    int width=0,height=0;
+    if(sourceInfo.hbmColor&&GetObjectW(sourceInfo.hbmColor,sizeof(colorBm),&colorBm)){
+        width=colorBm.bmWidth;height=colorBm.bmHeight;
+    }else if(sourceInfo.hbmMask&&GetObjectW(sourceInfo.hbmMask,sizeof(maskBm),&maskBm)){
+        width=maskBm.bmWidth;height=maskBm.bmHeight/2;
+    }
+    auto cleanupSource=[&](){
+        if(sourceInfo.hbmColor)DeleteObject(sourceInfo.hbmColor);
+        if(sourceInfo.hbmMask)DeleteObject(sourceInfo.hbmMask);
+    };
+    if(width<=0||height<=0||width>256||height>256){cleanupSource();return nullptr;}
+    BITMAPINFO colorInfo{};
+    colorInfo.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    colorInfo.bmiHeader.biWidth=width;
+    colorInfo.bmiHeader.biHeight=-height;
+    colorInfo.bmiHeader.biPlanes=1;
+    colorInfo.bmiHeader.biBitCount=32;
+    colorInfo.bmiHeader.biCompression=BI_RGB;
+    void* rawPixels=nullptr;
+    HBITMAP colorBitmap=CreateDIBSection(nullptr,&colorInfo,DIB_RGB_COLORS,&rawPixels,nullptr,0);
+    HDC dc=CreateCompatibleDC(nullptr);
+    if(!colorBitmap||!rawPixels||!dc){
+        if(colorBitmap)DeleteObject(colorBitmap);
+        if(dc)DeleteDC(dc);
+        cleanupSource();return nullptr;
+    }
+    auto* pixels=static_cast<BYTE*>(rawPixels);
+    const size_t pixelBytes=static_cast<size_t>(width)*height*4;
+    std::memset(pixels,0,pixelBytes);
+    HGDIOBJ oldBitmap=SelectObject(dc,colorBitmap);
+    DrawIconEx(dc,0,0,original,width,height,0,nullptr,DI_NORMAL);
+    SelectObject(dc,oldBitmap);
+    DeleteDC(dc);
+
+    const bool monochrome=(sourceInfo.hbmColor==nullptr);
+    const int sourceMaskHeight=monochrome?height*2:height;
+    std::vector<BYTE> sourceMask;
+    int sourceMaskStride=0;
+    const bool hasMask=sourceInfo.hbmMask&&ReadMaskBits(sourceInfo.hbmMask,width,sourceMaskHeight,sourceMask,sourceMaskStride);
+    bool hasAlpha=false;
+    for(size_t i=3;i<pixelBytes;i+=4)if(pixels[i]!=0){hasAlpha=true;break;}
+    for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+        BYTE* px=pixels+(static_cast<size_t>(y)*width+x)*4;
+        if(monochrome&&hasMask){
+            bool andBit=GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y);
+            bool xorBit=GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y+height);
+            if(andBit&&!xorBit){px[0]=px[1]=px[2]=px[3]=0;}
+            else{
+                BYTE value=xorBit?255:0; // Approximate the rare invert-mask pixel as white.
+                px[0]=px[1]=px[2]=value;px[3]=255;
+            }
+        }else if(!hasAlpha){
+            bool transparent=hasMask?GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y):false;
+            px[3]=transparent?0:255;
+        }
+        // CreateIconIndirect expects premultiplied BGRA for alpha cursors.
+        if(px[3]&&px[3]<255){
+            px[0]=static_cast<BYTE>((static_cast<unsigned>(px[0])*px[3]+127)/255);
+            px[1]=static_cast<BYTE>((static_cast<unsigned>(px[1])*px[3]+127)/255);
+            px[2]=static_cast<BYTE>((static_cast<unsigned>(px[2])*px[3]+127)/255);
+        }
+    }
+
+    const BYTE* badge=lang==1?badge_ko:badge_en;
+    int badgeSize=std::clamp(static_cast<int>(std::lround(std::min(width,height)*0.38)),10,24);
+    badgeSize=std::min(badgeSize,std::min(width,height));
+    // Place the badge in the corner farthest from the original click hotspot.
+    POINT corners[4]={{width-badgeSize,height-badgeSize},{0,height-badgeSize},{width-badgeSize,0},{0,0}};
+    int chosenCorner=0;long long farthest=-1;
+    for(int i=0;i<4;i++){
+        long long cx=corners[i].x+badgeSize/2-sourceInfo.xHotspot;
+        long long cy=corners[i].y+badgeSize/2-sourceInfo.yHotspot;
+        long long distance=cx*cx+cy*cy;
+        if(distance>farthest){farthest=distance;chosenCorner=i;}
+    }
+    const int left=corners[chosenCorner].x,top=corners[chosenCorner].y;
+    for(int y=0;y<badgeSize;y++)for(int x=0;x<badgeSize;x++){
+        int sx=std::min(BADGE_N-1,((2*x+1)*BADGE_N)/(2*badgeSize));
+        int sy=std::min(BADGE_N-1,((2*y+1)*BADGE_N)/(2*badgeSize));
+        const BYTE* src=badge+(static_cast<size_t>(sy)*BADGE_N+sx)*4;
+        BYTE* dst=pixels+(static_cast<size_t>(top+y)*width+left+x)*4;
+        unsigned sa=static_cast<unsigned>(src[3])*opacity/255;
+        unsigned inverse=255-sa;
+        for(int c=0;c<3;c++){
+            unsigned sc=static_cast<unsigned>(src[c])*opacity/255;
+            dst[c]=static_cast<BYTE>(std::min(255u,sc+(static_cast<unsigned>(dst[c])*inverse+127)/255));
+        }
+        dst[3]=static_cast<BYTE>(std::min(255u,sa+(static_cast<unsigned>(dst[3])*inverse+127)/255));
+    }
+
+    struct MaskOutInfo { BITMAPINFOHEADER header; RGBQUAD colors[2]; } maskInfo{};
+    maskInfo.header.biSize=sizeof(BITMAPINFOHEADER);
+    maskInfo.header.biWidth=width;
+    maskInfo.header.biHeight=-height;
+    maskInfo.header.biPlanes=1;
+    maskInfo.header.biBitCount=1;
+    maskInfo.header.biCompression=BI_RGB;
+    maskInfo.header.biClrUsed=2;
+    maskInfo.colors[0]={0,0,0,0};maskInfo.colors[1]={255,255,255,0};
+    void* maskBits=nullptr;
+    HBITMAP outputMask=CreateDIBSection(nullptr,reinterpret_cast<BITMAPINFO*>(&maskInfo),DIB_RGB_COLORS,&maskBits,nullptr,0);
+    if(!outputMask||!maskBits){
+        if(outputMask)DeleteObject(outputMask);
+        DeleteObject(colorBitmap);cleanupSource();return nullptr;
+    }
+    int outStride=((width+31)/32)*4;
+    std::memset(maskBits,0,static_cast<size_t>(outStride)*height);
+    auto* outMaskBytes=static_cast<BYTE*>(maskBits);
+    for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+        BYTE alpha=pixels[(static_cast<size_t>(y)*width+x)*4+3];
+        if(alpha<16){
+            size_t offset=static_cast<size_t>(y)*outStride+x/8;
+            outMaskBytes[offset]|=static_cast<BYTE>(0x80>>(x&7));
+        }
+    }
+    ICONINFO outputInfo{};
+    outputInfo.fIcon=FALSE;
+    outputInfo.xHotspot=sourceInfo.xHotspot;
+    outputInfo.yHotspot=sourceInfo.yHotspot;
+    outputInfo.hbmColor=colorBitmap;
+    outputInfo.hbmMask=outputMask;
+    HCURSOR result=reinterpret_cast<HCURSOR>(CreateIconIndirect(&outputInfo));
+    DeleteObject(outputMask);DeleteObject(colorBitmap);cleanupSource();
+    return result;
+}
+const DWORD systemCursorIds[]={
+    OCR_NORMAL,OCR_IBEAM,OCR_CROSS,OCR_UP,
+    OCR_SIZENWSE,OCR_SIZENESW,OCR_SIZEWE,OCR_SIZENS,
+    OCR_SIZEALL,OCR_NO,OCR_HAND,OCR_HELP,OCR_SIZE,OCR_ICON,
+    OCR_PIN,OCR_PERSON
+};
+bool CaptureSystemCursors(){
+    if(!systemCursorBackups.empty())return true;
+    // Recover the user's configured cursor scheme if a previous process ended unexpectedly.
+    SystemParametersInfoW(SPI_SETCURSORS,0,nullptr,SPIF_SENDCHANGE);
+    for(DWORD id:systemCursorIds){
+        HCURSOR loaded=LoadCursorW(nullptr,MAKEINTRESOURCEW(id));
+        if(!loaded)continue;
+        HCURSOR copy=reinterpret_cast<HCURSOR>(CopyIcon(reinterpret_cast<HICON>(loaded)));
+        if(copy)systemCursorBackups.push_back({id,copy});
+    }
+    return !systemCursorBackups.empty();
+}
+bool RestoreSystemCursors(bool releaseBackups){
+    bool success=true;
+    if(systemCursorsActive){
+        for(const auto& item:systemCursorBackups){
+            HCURSOR copy=reinterpret_cast<HCURSOR>(CopyIcon(reinterpret_cast<HICON>(item.original)));
+            if(!copy||!SetSystemCursor(copy,item.id)){
+                if(copy)DestroyIcon(reinterpret_cast<HICON>(copy));
+                success=false;
+            }
+        }
+        if(!success)SystemParametersInfoW(SPI_SETCURSORS,0,nullptr,SPIF_SENDCHANGE);
+    }
+    systemCursorsActive=false;activeCursorLanguage=-1;
+    if(releaseBackups){
+        for(auto& item:systemCursorBackups)if(item.original)DestroyIcon(reinterpret_cast<HICON>(item.original));
+        systemCursorBackups.clear();
+    }
+    return success;
+}
+bool ApplySystemCursorBadges(int lang){
+    if(activeCursorLanguage==lang&&systemCursorsActive)return true;
+    if(systemCursorBackups.empty()&&!CaptureSystemCursors())return false;
+    std::vector<std::pair<DWORD,HCURSOR>> replacements;
+    replacements.reserve(systemCursorBackups.size());
+    for(const auto& item:systemCursorBackups){
+        HCURSOR custom=CreateCursorWithBadge(item.original,lang);
+        if(custom)replacements.push_back({item.id,custom});
+    }
+    if(replacements.empty())return false;
+    size_t applied=0;
+    for(auto& item:replacements){
+        if(!SetSystemCursor(item.second,item.first)){
+            DestroyIcon(reinterpret_cast<HICON>(item.second));
+            break;
+        }
+        applied++;
+    }
+    if(applied!=replacements.size()){
+        RestoreSystemCursors(false);
+        for(size_t i=applied+1;i<replacements.size();i++)
+            if(replacements[i].second)DestroyIcon(reinterpret_cast<HICON>(replacements[i].second));
+        return false;
+    }
+    systemCursorsActive=true;activeCursorLanguage=lang;
+    return true;
+}
+bool SetIntegratedMode(bool useIntegrated){
+    if(useIntegrated){
+        if(!CaptureSystemCursors())return false;
+        integratedMode=true;WriteSetting(L"DisplayMode",1);
+        int lang=language.load();
+        if(enabled&&lang>=0&&!ApplySystemCursorBadges(lang)){
+            RestoreSystemCursors(true);
+            integratedMode=false;WriteSetting(L"DisplayMode",0);
+            return false;
+        }
+        if(IsWindow(overlay))ShowWindow(overlay,SW_HIDE);
+        return true;
+    }
+    integratedMode=false;WriteSetting(L"DisplayMode",0);
+    RestoreSystemCursors(true);
+    shownLanguage=-1;lastPos={LONG_MIN,LONG_MIN};
+    return true;
+}
+
 struct TooltipScanContext { std::vector<RECT>* rects; };
 BOOL CALLBACK CollectTooltipWindow(HWND hwnd,LPARAM param){
     auto* context=reinterpret_cast<TooltipScanContext*>(param);
