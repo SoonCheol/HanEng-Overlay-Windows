@@ -8,6 +8,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstring>
+#include <cwctype>
 #include "badges.h"
 
 #ifndef APP_VERSION
@@ -24,8 +25,11 @@ HANDLE exitEvent,updateProcess;
 std::atomic<bool> stop{false};
 std::atomic<int> language{-1};
 int logicalSize=20,offsetX=18,offsetY=24,opacity=255;
-bool enabled=true,autoUpdate=true;
+bool enabled=true,autoUpdate=true,avoidTooltips=true;
 UINT taskbarCreated;
+int lastAvoidCandidate=0;
+ULONGLONG lastTooltipScan=0;
+std::vector<RECT> cachedTooltipRects;
 int shownLanguage=-1,shownSize=0,shownOpacity=0;
 POINT lastPos{LONG_MIN,LONG_MIN};
 std::wstring exePath, eventName;
@@ -113,6 +117,39 @@ bool DrawBadge(int lang,int size,POINT pos){
     SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);ReleaseDC(nullptr,dc);
     return ok!=FALSE;
 }
+struct TooltipScanContext { std::vector<RECT>* rects; };
+BOOL CALLBACK CollectTooltipWindow(HWND hwnd,LPARAM param){
+    auto* context=reinterpret_cast<TooltipScanContext*>(param);
+    if(!context||!context->rects||!IsWindowVisible(hwnd)||hwnd==host||hwnd==overlay)return TRUE;
+    wchar_t className[128]{};
+    int length=GetClassNameW(hwnd,className,static_cast<int>(std::size(className)));
+    if(length<=0)return TRUE;
+    std::wstring cls(className,static_cast<size_t>(length));
+    std::transform(cls.begin(),cls.end(),cls.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
+    // Standard Win32 tooltips and custom top-level windows whose class identifies them as tooltips.
+    if(cls.find(L"tooltip")==std::wstring::npos&&cls.find(L"tool tip")==std::wstring::npos)return TRUE;
+    RECT rect{};
+    if(GetWindowRect(hwnd,&rect)&&rect.right>rect.left&&rect.bottom>rect.top)
+        context->rects->push_back(rect);
+    return TRUE;
+}
+bool BadgeOverlapsTooltip(POINT point,int size,const std::vector<RECT>& rects){
+    RECT badge{point.x,point.y,point.x+size,point.y+size};
+    for(const RECT& tip:rects){
+        if(badge.left<tip.right&&badge.right>tip.left&&badge.top<tip.bottom&&badge.bottom>tip.top)
+            return true;
+    }
+    return false;
+}
+void ScanTooltipWindows(){
+    const ULONGLONG now=GetTickCount64();
+    // The cursor overlay is refreshed every 8 ms; enumerate desktop windows at 40 ms intervals.
+    if(now-lastTooltipScan<40)return;
+    lastTooltipScan=now;
+    cachedTooltipRects.clear();
+    TooltipScanContext context{&cachedTooltipRects};
+    EnumWindows(CollectTooltipWindow,reinterpret_cast<LPARAM>(&context));
+}
 void Follow(){
     CURSORINFO ci{};ci.cbSize=sizeof(ci);
     int lang=language.load();
@@ -126,13 +163,51 @@ void Follow(){
     HMONITOR monitor=MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};mi.cbSize=sizeof(mi);
     int dx=MulDiv(offsetX,dpi,96),dy=MulDiv(offsetY,dpi,96);
-    POINT dst{p.x+dx,p.y+dy};
-    if(GetMonitorInfoW(monitor,&mi)){
-        if(dst.x+size>mi.rcMonitor.right)dst.x=p.x-dx-size;
-        if(dst.y+size>mi.rcMonitor.bottom)dst.y=p.y-dy-size;
-        dst.x=std::clamp(dst.x,mi.rcMonitor.left,mi.rcMonitor.right-size);
-        dst.y=std::clamp(dst.y,mi.rcMonitor.top,mi.rcMonitor.bottom-size);
+    int gap=std::max(6,MulDiv(8,dpi,96));
+    RECT bounds{};
+    if(GetMonitorInfoW(monitor,&mi))bounds=mi.rcMonitor;
+    else{bounds.left=0;bounds.top=0;bounds.right=GetSystemMetrics(SM_CXSCREEN);bounds.bottom=GetSystemMetrics(SM_CYSCREEN);}
+    // Candidate 0 is the user's selected close/default/far position. Remaining positions
+    // move around the cursor while preserving the same cursor-relative spacing.
+    POINT candidates[8]={
+        {p.x+dx,p.y+dy},
+        {p.x-dx-size,p.y+dy},
+        {p.x+dx,p.y-dy-size},
+        {p.x-dx-size,p.y-dy-size},
+        {p.x+dx,p.y+dy+size+gap},
+        {p.x-dx-size,p.y+dy+size+gap},
+        {p.x+dx+size+gap,p.y+dy},
+        {p.x-dx-size-gap,p.y+dy}
+    };
+    for(POINT& candidate:candidates){
+        candidate.x=std::clamp(candidate.x,bounds.left,bounds.right-size);
+        candidate.y=std::clamp(candidate.y,bounds.top,bounds.bottom-size);
     }
+    int chosen=0;
+    if(avoidTooltips){
+        ScanTooltipWindows();
+        if(!cachedTooltipRects.empty()){
+            if(BadgeOverlapsTooltip(candidates[0],size,cachedTooltipRects)){
+                chosen=-1;
+                // Keep the previous escape position if it is still clear to prevent jitter.
+                if(lastAvoidCandidate>0&&lastAvoidCandidate<8&&
+                   !BadgeOverlapsTooltip(candidates[lastAvoidCandidate],size,cachedTooltipRects))
+                    chosen=lastAvoidCandidate;
+                if(chosen<0){
+                    for(int i=1;i<8;i++){
+                        if(!BadgeOverlapsTooltip(candidates[i],size,cachedTooltipRects)){chosen=i;break;}
+                    }
+                }
+            }
+        }
+    }
+    if(chosen<0){
+        if(IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);
+        lastAvoidCandidate=0;
+        return;
+    }
+    lastAvoidCandidate=chosen;
+    POINT dst=candidates[chosen];
     if(lang!=shownLanguage||size!=shownSize||opacity!=shownOpacity){
         if(!DrawBadge(lang,size,dst)){ShowWindow(overlay,SW_HIDE);return;}
         shownLanguage=lang;shownSize=size;shownOpacity=opacity;
@@ -238,6 +313,7 @@ void Menu(){
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING|(StartupEnabled()?MF_CHECKED:0),2,L"Windows 시작 시 실행");
     AppendMenuW(m,MF_STRING|(autoUpdate?MF_CHECKED:0),3,L"자동 업데이트 확인");
+    AppendMenuW(m,MF_STRING|(avoidTooltips?MF_CHECKED:0),6,L"툴팁 자동 회피");
     AppendMenuW(m,MF_STRING,4,L"업데이트 확인");
     AppendMenuW(m,MF_STRING,5,L"종료");
     POINT p{};GetCursorPos(&p);SetForegroundWindow(host);
@@ -246,6 +322,7 @@ void Menu(){
     if(cmd==1){enabled=!enabled;WriteSetting(L"Enabled",enabled);}
     else if(cmd==2)ToggleStartup();
     else if(cmd==3){autoUpdate=!autoUpdate;WriteSetting(L"AutoUpdate",autoUpdate);if(autoUpdate)CheckUpdate(false);}
+    else if(cmd==6){avoidTooltips=!avoidTooltips;WriteSetting(L"AvoidTooltips",avoidTooltips);lastAvoidCandidate=0;lastTooltipScan=0;if(!avoidTooltips)cachedTooltipRects.clear();}
     else if(cmd==4)CheckUpdate(true);
     else if(cmd==5)PostMessageW(host,WM_CLOSE,0,0);
     else if(cmd>=100&&cmd<106){logicalSize=sizes[cmd-100];WriteSetting(L"Size",logicalSize);}
@@ -282,7 +359,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR args,int){
     offsetX=static_cast<int>(std::clamp(ReadSetting(L"OffsetX",18),12UL,28UL));
     offsetY=static_cast<int>(std::clamp(ReadSetting(L"OffsetY",24),18UL,34UL));
     opacity=static_cast<int>(std::clamp(ReadSetting(L"Opacity",255),153UL,255UL));
-    enabled=ReadSetting(L"Enabled",1)!=0;autoUpdate=ReadSetting(L"AutoUpdate",1)!=0;
+    enabled=ReadSetting(L"Enabled",1)!=0;autoUpdate=ReadSetting(L"AutoUpdate",1)!=0;avoidTooltips=ReadSetting(L"AvoidTooltips",1)!=0;
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};wc.hInstance=inst;wc.lpfnWndProc=HostProc;wc.lpszClassName=L"HanEngHost";
     if(!RegisterClassW(&wc))return 1;
