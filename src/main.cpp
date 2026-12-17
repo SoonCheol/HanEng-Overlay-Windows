@@ -12,6 +12,7 @@
 #include <cmath>
 #include <utility>
 #include "badges.h"
+#include "resource.h"
 
 #ifndef APP_VERSION
 #define APP_VERSION L"0.1.0"
@@ -124,222 +125,10 @@ bool DrawBadge(int lang,int size,POINT pos){
     return ok!=FALSE;
 }
 
-bool ReadMaskBits(HBITMAP bitmap,int width,int height,std::vector<BYTE>& bits,int& stride){
-    if(!bitmap||width<=0||height<=0)return false;
-    stride=((width+31)/32)*4;
-    bits.assign(static_cast<size_t>(stride)*height,0);
-    struct OneBitInfo { BITMAPINFOHEADER header; RGBQUAD colors[2]; } info{};
-    info.header.biSize=sizeof(BITMAPINFOHEADER);
-    info.header.biWidth=width;
-    info.header.biHeight=height;
-    info.header.biPlanes=1;
-    info.header.biBitCount=1;
-    info.header.biCompression=BI_RGB;
-    info.header.biClrUsed=2;
-    info.colors[0]={0,0,0,0};
-    info.colors[1]={255,255,255,0};
-    HDC dc=GetDC(nullptr);
-    if(!dc)return false;
-    int rows=GetDIBits(dc,bitmap,0,static_cast<UINT>(height),bits.data(),reinterpret_cast<BITMAPINFO*>(&info),DIB_RGB_COLORS);
-    ReleaseDC(nullptr,dc);
-    return rows==height;
-}
-bool GetMaskPixel(const std::vector<BYTE>& bits,int stride,int width,int height,int x,int y){
-    if(x<0||x>=width||y<0||y>=height)return true;
-    int row=height-1-y; // GetDIBits with a positive height returns bottom-up rows.
-    return (bits[static_cast<size_t>(row)*stride+x/8]&(0x80>>(x&7)))!=0;
-}
-HCURSOR CreateCursorWithText(HCURSOR original,int lang,DWORD cursorId){
-    if(!original||cursorId!=32512)return nullptr;
-    ICONINFO sourceInfo{};
-    if(!GetIconInfo(original,&sourceInfo))return nullptr;
-    BITMAP colorBm{},maskBm{};
-    int width=0,height=0;
-    if(sourceInfo.hbmColor&&GetObjectW(sourceInfo.hbmColor,sizeof(colorBm),&colorBm)){
-        width=colorBm.bmWidth;height=colorBm.bmHeight;
-    }else if(sourceInfo.hbmMask&&GetObjectW(sourceInfo.hbmMask,sizeof(maskBm),&maskBm)){
-        width=maskBm.bmWidth;height=maskBm.bmHeight/2;
-    }
-    auto cleanupSource=[&](){
-        if(sourceInfo.hbmColor)DeleteObject(sourceInfo.hbmColor);
-        if(sourceInfo.hbmMask)DeleteObject(sourceInfo.hbmMask);
-    };
-    if(width<=0||height<=0||width>256||height>256){cleanupSource();return nullptr;}
-
-    BITMAPINFO sourceInfo32{};
-    sourceInfo32.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    sourceInfo32.bmiHeader.biWidth=width;
-    sourceInfo32.bmiHeader.biHeight=-height;
-    sourceInfo32.bmiHeader.biPlanes=1;
-    sourceInfo32.bmiHeader.biBitCount=32;
-    sourceInfo32.bmiHeader.biCompression=BI_RGB;
-    void* sourceRaw=nullptr;
-    HBITMAP sourceBitmap=CreateDIBSection(nullptr,&sourceInfo32,DIB_RGB_COLORS,&sourceRaw,nullptr,0);
-    HDC sourceDc=CreateCompatibleDC(nullptr);
-    if(!sourceBitmap||!sourceRaw||!sourceDc){
-        if(sourceBitmap)DeleteObject(sourceBitmap);
-        if(sourceDc)DeleteDC(sourceDc);
-        cleanupSource();return nullptr;
-    }
-    HGDIOBJ oldSourceBitmap=SelectObject(sourceDc,sourceBitmap);
-    DrawIconEx(sourceDc,0,0,original,width,height,0,nullptr,DI_NORMAL);
-    SelectObject(sourceDc,oldSourceBitmap);
-    DeleteDC(sourceDc);
-
-    const size_t pixelBytes=static_cast<size_t>(width)*height*4;
-    const auto* drawn=static_cast<const BYTE*>(sourceRaw);
-    std::vector<BYTE> sourcePixels(drawn,drawn+pixelBytes);
-    const bool monochrome=(sourceInfo.hbmColor==nullptr);
-    const int sourceMaskHeight=monochrome?height*2:height;
-    std::vector<BYTE> sourceMask;
-    int sourceMaskStride=0;
-    const bool hasMask=sourceInfo.hbmMask&&ReadMaskBits(sourceInfo.hbmMask,width,sourceMaskHeight,sourceMask,sourceMaskStride);
-    bool hasAlpha=false;
-    for(size_t i=3;i<pixelBytes;i+=4)if(sourcePixels[i]!=0){hasAlpha=true;break;}
-    std::vector<BYTE> silhouette(static_cast<size_t>(width)*height,0);
-    for(int y=0;y<height;y++)for(int x=0;x<width;x++){
-        const BYTE* px=sourcePixels.data()+(static_cast<size_t>(y)*width+x)*4;
-        BYTE alpha=0;
-        if(monochrome&&hasMask){
-            const bool andBit=GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y);
-            const bool xorBit=GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y+height);
-            alpha=(andBit&&!xorBit)?0:255;
-        }else if(hasAlpha){
-            alpha=px[3];
-        }else{
-            const bool transparent=hasMask?GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y):false;
-            alpha=transparent?0:255;
-        }
-        silhouette[static_cast<size_t>(y)*width+x]=alpha;
-    }
-    DeleteObject(sourceBitmap);
-    cleanupSource();
-
-    const int border=(width>=252||height>=252)?1:2;
-    const int outputWidth=width+border*2;
-    const int outputHeight=height+border*2;
-    BITMAPINFO outputInfo32{};
-    outputInfo32.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    outputInfo32.bmiHeader.biWidth=outputWidth;
-    outputInfo32.bmiHeader.biHeight=-outputHeight;
-    outputInfo32.bmiHeader.biPlanes=1;
-    outputInfo32.bmiHeader.biBitCount=32;
-    outputInfo32.bmiHeader.biCompression=BI_RGB;
-    void* outputRaw=nullptr;
-    HBITMAP outputBitmap=CreateDIBSection(nullptr,&outputInfo32,DIB_RGB_COLORS,&outputRaw,nullptr,0);
-    if(!outputBitmap||!outputRaw){
-        if(outputBitmap)DeleteObject(outputBitmap);
-        return nullptr;
-    }
-    auto* outputPixels=static_cast<BYTE*>(outputRaw);
-    std::memset(outputPixels,0,static_cast<size_t>(outputWidth)*outputHeight*4);
-    auto insideAt=[&](int x,int y)->bool{
-        if(x<0||x>=width||y<0||y>=height)return false;
-        return silhouette[static_cast<size_t>(y)*width+x]>=24;
-    };
-
-    // Black cursor body with a white outer outline for visibility on dark backgrounds.
-    for(int oy=0;oy<outputHeight;oy++)for(int ox=0;ox<outputWidth;ox++){
-        const int sx=ox-border,sy=oy-border;
-        BYTE* dst=outputPixels+(static_cast<size_t>(oy)*outputWidth+ox)*4;
-        if(insideAt(sx,sy)){
-            dst[0]=dst[1]=dst[2]=0;
-            dst[3]=silhouette[static_cast<size_t>(sy)*width+sx];
-        }else{
-            bool nearShape=false;
-            for(int dy=-border;dy<=border&&!nearShape;dy++)for(int dx=-border;dx<=border;dx++){
-                if(insideAt(sx+dx,sy+dy)){nearShape=true;break;}
-            }
-            if(nearShape){dst[0]=dst[1]=dst[2]=255;dst[3]=255;}
-        }
-    }
-
-    // Draw the white language character into a separate mask, then clip it to the cursor body.
-    BITMAPINFO glyphInfo{};
-    glyphInfo.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    glyphInfo.bmiHeader.biWidth=width;
-    glyphInfo.bmiHeader.biHeight=-height;
-    glyphInfo.bmiHeader.biPlanes=1;
-    glyphInfo.bmiHeader.biBitCount=32;
-    glyphInfo.bmiHeader.biCompression=BI_RGB;
-    void* glyphRaw=nullptr;
-    HBITMAP glyphBitmap=CreateDIBSection(nullptr,&glyphInfo,DIB_RGB_COLORS,&glyphRaw,nullptr,0);
-    HDC glyphDc=CreateCompatibleDC(nullptr);
-    if(!glyphBitmap||!glyphRaw||!glyphDc){
-        if(glyphBitmap)DeleteObject(glyphBitmap);
-        if(glyphDc)DeleteDC(glyphDc);
-        DeleteObject(outputBitmap);
-        return nullptr;
-    }
-    std::memset(glyphRaw,0,pixelBytes);
-    HGDIOBJ oldGlyphBitmap=SelectObject(glyphDc,glyphBitmap);
-    SetBkMode(glyphDc,TRANSPARENT);
-    SetTextColor(glyphDc,RGB(255,255,255));
-    // Place the mark in the visual center of the arrow head, not down on its narrow tail.
-    // The pointer's useful filled area is in the upper-left portion of its bitmap.
-    const int glyphHeight=std::max(8,std::min(width,height)*42/100);
-    HFONT font=CreateFontW(-glyphHeight,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,
-        DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,
-        DEFAULT_PITCH|FF_DONTCARE,lang==1?L"Malgun Gothic":L"Arial");
-    HGDIOBJ oldFont=font?SelectObject(glyphDc,font):nullptr;
-    RECT glyphRect{
-        0,
-        height*5/100,
-        std::max(1,width*56/100),
-        std::max(1,height*58/100)
-    };
-    const wchar_t* mark=lang==1?L"ㅎ":L"E";
-    DrawTextW(glyphDc,mark,1,&glyphRect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-    if(oldFont)SelectObject(glyphDc,oldFont);
-    if(font)DeleteObject(font);
-    SelectObject(glyphDc,oldGlyphBitmap);
-    DeleteDC(glyphDc);
-
-    const auto* glyphPixels=static_cast<const BYTE*>(glyphRaw);
-    for(int y=0;y<height;y++)for(int x=0;x<width;x++){
-        if(!insideAt(x,y))continue;
-        const BYTE* glyph=glyphPixels+(static_cast<size_t>(y)*width+x)*4;
-        const BYTE coverage=std::max(glyph[0],std::max(glyph[1],glyph[2]));
-        if(coverage<24)continue;
-        BYTE* dst=outputPixels+(static_cast<size_t>(y+border)*outputWidth+(x+border))*4;
-        dst[0]=dst[1]=dst[2]=coverage;
-        dst[3]=255;
-    }
-    DeleteObject(glyphBitmap);
-
-    struct OutputMaskInfo { BITMAPINFOHEADER header; RGBQUAD colors[2]; } maskInfo{};
-    maskInfo.header.biSize=sizeof(BITMAPINFOHEADER);
-    maskInfo.header.biWidth=outputWidth;
-    maskInfo.header.biHeight=-outputHeight;
-    maskInfo.header.biPlanes=1;
-    maskInfo.header.biBitCount=1;
-    maskInfo.header.biCompression=BI_RGB;
-    maskInfo.header.biClrUsed=2;
-    maskInfo.colors[0]={0,0,0,0};maskInfo.colors[1]={255,255,255,0};
-    void* maskRaw=nullptr;
-    HBITMAP outputMask=CreateDIBSection(nullptr,reinterpret_cast<BITMAPINFO*>(&maskInfo),DIB_RGB_COLORS,&maskRaw,nullptr,0);
-    if(!outputMask||!maskRaw){
-        if(outputMask)DeleteObject(outputMask);
-        DeleteObject(outputBitmap);return nullptr;
-    }
-    const int stride=((outputWidth+31)/32)*4;
-    std::memset(maskRaw,0,static_cast<size_t>(stride)*outputHeight);
-    auto* maskBytes=static_cast<BYTE*>(maskRaw);
-    for(int y=0;y<outputHeight;y++)for(int x=0;x<outputWidth;x++){
-        if(outputPixels[(static_cast<size_t>(y)*outputWidth+x)*4+3]<16)
-            maskBytes[static_cast<size_t>(y)*stride+x/8]|=static_cast<BYTE>(0x80>>(x&7));
-    }
-
-    ICONINFO resultInfo{};
-    resultInfo.fIcon=FALSE;
-    resultInfo.xHotspot=std::min(static_cast<DWORD>(outputWidth-1),sourceInfo.xHotspot+static_cast<DWORD>(border));
-    resultInfo.yHotspot=std::min(static_cast<DWORD>(outputHeight-1),sourceInfo.yHotspot+static_cast<DWORD>(border));
-    resultInfo.hbmColor=outputBitmap;
-    resultInfo.hbmMask=outputMask;
-    HCURSOR result=reinterpret_cast<HCURSOR>(CreateIconIndirect(&resultInfo));
-    DeleteObject(outputMask);
-    DeleteObject(outputBitmap);
-    return result;
+HCURSOR LoadLanguageCursor(int lang){
+    const int resourceId=lang==1?ID_CURSOR_KOR:ID_CURSOR_ENG;
+    return reinterpret_cast<HCURSOR>(LoadImageW(
+        instance,MAKEINTRESOURCEW(resourceId),IMAGE_CURSOR,0,0,0));
 }
 // WinUser.h does not expose the OCR_* resource identifiers in every SDK.
 constexpr DWORD systemCursorIds[]={
@@ -386,7 +175,7 @@ bool ApplySystemCursorText(int lang){
     replacements.reserve(systemCursorBackups.size());
     for(const auto& item:systemCursorBackups){
         if(item.id!=32512)continue;
-        HCURSOR custom=CreateCursorWithText(item.original,lang,item.id);
+        HCURSOR custom=LoadLanguageCursor(lang);
         if(custom)replacements.push_back({item.id,custom});
     }
     if(replacements.empty())return false;
@@ -626,7 +415,7 @@ void Menu(){
     AppendMenuW(m,MF_STRING|MF_GRAYED,0,L"HanEng Overlay " APP_VERSION);
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING|(enabled?MF_CHECKED:0),1,L"커서 아이콘 표시");
-    AppendMenuW(mode,MF_STRING|(integratedMode?MF_CHECKED:0),7,L"커서 안에 ㅎ / E 표시");
+    AppendMenuW(mode,MF_STRING|(integratedMode?MF_CHECKED:0),7,L"한영별 커서 모양 변경");
     AppendMenuW(mode,MF_STRING|(!integratedMode?MF_CHECKED:0),8,L"커서 옆에 표시");
     AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(mode),L"표시 방식");
     const int sizes[]={16,20,24,28,32,40};

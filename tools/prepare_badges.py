@@ -1,4 +1,4 @@
-import base64, hashlib, math
+import base64, hashlib, math, struct
 from pathlib import Path
 from PIL import Image, ImageDraw
 root = Path(__file__).resolve().parents[1]
@@ -63,3 +63,79 @@ for name,im in [('ko',ko),('en',us)]:
     lines.append('};')
 (out/'badges.h').write_text('\n'.join(lines),encoding='ascii')
 print('Original SHA-256 verified; unrotated flag textures and double-bordered overlay assets generated.')
+
+
+def save_cur(img, filename, hotspot_x=1, hotspot_y=1):
+    img = img.convert("RGBA")
+    w, h = img.size
+    header = struct.pack('<HHH', 0, 2, 1)
+    bih = struct.pack('<IIIHHIIIIII', 40, w, h * 2, 1, 32, 0, 0, 0, 0, 0, 0)
+
+    pixels = bytearray()
+    for y in range(h - 1, -1, -1):
+        for x in range(w):
+            r, g, b, a = img.getpixel((x, y))
+            pixels.extend([b, g, r, a])
+
+    row_bytes = ((w + 31) // 32) * 4
+    and_mask = bytearray(row_bytes * h)
+    for y in range(h - 1, -1, -1):
+        for x in range(w):
+            _, _, _, a = img.getpixel((x, y))
+            if a == 0:
+                byte_idx = (h - 1 - y) * row_bytes + (x // 8)
+                bit_idx = 7 - (x % 8)
+                and_mask[byte_idx] |= (1 << bit_idx)
+
+    image_data = bih + pixels + and_mask
+    entry = struct.pack('<BBBBHHII', w, h, 0, 0, hotspot_x, hotspot_y, len(image_data), 22)
+    filename = Path(filename)
+    filename.parent.mkdir(parents=True, exist_ok=True)
+    with open(filename, 'wb') as f:
+        f.write(header + entry + image_data)
+
+
+def create_cursors():
+    scale = 4
+    size = 32 * scale
+    outer_pts = [
+        (1*scale, 1*scale),
+        (1*scale, 25*scale),
+        (7*scale, 19*scale),
+        (11*scale, 27*scale),
+        (15*scale, 25*scale),
+        (11*scale, 17*scale),
+        (20*scale, 17*scale)
+    ]
+    white = (255, 255, 255, 255)
+
+    # English: near-black body, white outline and a bold white A.
+    img_eng = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d_eng = ImageDraw.Draw(img_eng)
+    d_eng.line(outer_pts + [outer_pts[0]], fill=white, width=2*scale, joint="curve")
+    d_eng.polygon(outer_pts, fill=(15, 15, 15, 255))
+    d_eng.line([(4.2*scale, 15.5*scale), (7.2*scale, 8.2*scale), (10.2*scale, 15.5*scale)], fill=white, width=int(1.6*scale), joint="curve")
+    d_eng.line([(5.2*scale, 13.3*scale), (9.2*scale, 13.3*scale)], fill=white, width=int(1.4*scale))
+
+    cur_eng = img_eng.resize((32, 32), Image.Resampling.LANCZOS)
+    r, g, b, a = cur_eng.split()
+    cur_eng = Image.merge("RGBA", (r, g, b, a.point(lambda p: 255 if p > 90 else 0)))
+
+    # Korean: cobalt-blue body, white outline and a bold white ㅎ.
+    img_kor = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d_kor = ImageDraw.Draw(img_kor)
+    d_kor.line(outer_pts + [outer_pts[0]], fill=white, width=2*scale, joint="curve")
+    d_kor.polygon(outer_pts, fill=(18, 86, 224, 255))
+    d_kor.line([(7.2*scale, 7.2*scale), (7.2*scale, 8.6*scale)], fill=white, width=int(1.8*scale))
+    d_kor.line([(3.6*scale, 9.8*scale), (10.8*scale, 9.8*scale)], fill=white, width=int(1.5*scale))
+    d_kor.ellipse([4.4*scale, 11.2*scale, 10.0*scale, 16.4*scale], outline=white, width=int(1.5*scale))
+
+    cur_kor = img_kor.resize((32, 32), Image.Resampling.LANCZOS)
+    r, g, b, a = cur_kor.split()
+    cur_kor = Image.merge("RGBA", (r, g, b, a.point(lambda p: 255 if p > 90 else 0)))
+
+    save_cur(cur_eng, root/'src'/'eng.cur')
+    save_cur(cur_kor, root/'src'/'kor.cur')
+    cur_eng.save(out/'eng.png')
+    cur_kor.save(out/'kor.png')
+    print("Generated native Windows cursors: eng.cur and kor.cur (32x32, hotspot 1,1).")
