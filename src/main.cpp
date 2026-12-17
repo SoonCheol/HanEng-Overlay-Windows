@@ -244,7 +244,7 @@ void GetCursorGeometry(HCURSOR cursor,int& width,int& height,int& hotspotX,int& 
                 cachedCursorWidth=bitmap.bmWidth;cachedCursorHeight=bitmap.bmHeight;
             }else if(info.hbmMask&&GetObjectW(info.hbmMask,sizeof(bitmap),&bitmap)){
                 cachedCursorWidth=bitmap.bmWidth;
-                cachedCursorHeight=std::max(1,bitmap.bmHeight/2);
+                cachedCursorHeight=std::max(1,static_cast<int>(bitmap.bmHeight/2));
             }
             cachedHotspotX=static_cast<int>(info.xHotspot);
             cachedHotspotY=static_cast<int>(info.yHotspot);
