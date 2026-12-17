@@ -122,7 +122,7 @@ BOOL CALLBACK CollectTooltipWindow(HWND hwnd,LPARAM param){
     auto* context=reinterpret_cast<TooltipScanContext*>(param);
     if(!context||!context->rects||!IsWindowVisible(hwnd)||hwnd==host||hwnd==overlay)return TRUE;
     wchar_t className[128]{};
-    int length=GetClassNameW(hwnd,className,static_cast<int>(std::size(className)));
+    int length=GetClassNameW(hwnd,className,128);
     if(length<=0)return TRUE;
     std::wstring cls(className,static_cast<size_t>(length));
     std::transform(cls.begin(),cls.end(),cls.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
