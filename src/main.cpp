@@ -218,7 +218,7 @@ HCURSOR CreateCursorWithBadge(HCURSOR original,int lang){
     }
 
     const BYTE* badge=lang==1?badge_ko:badge_en;
-    int badgeSize=std::clamp(static_cast<int>(std::lround(std::min(width,height)*0.38)),10,24);
+    int badgeSize=std::clamp(static_cast<int>(std::min(width,height)*0.38+0.5),10,24);
     badgeSize=std::min(badgeSize,std::min(width,height));
     // Place the badge in the corner farthest from the original click hotspot.
     POINT corners[4]={{width-badgeSize,height-badgeSize},{0,height-badgeSize},{width-badgeSize,0},{0,0}};
@@ -279,11 +279,12 @@ HCURSOR CreateCursorWithBadge(HCURSOR original,int lang){
     DeleteObject(outputMask);DeleteObject(colorBitmap);cleanupSource();
     return result;
 }
-const DWORD systemCursorIds[]={
-    OCR_NORMAL,OCR_IBEAM,OCR_CROSS,OCR_UP,
-    OCR_SIZENWSE,OCR_SIZENESW,OCR_SIZEWE,OCR_SIZENS,
-    OCR_SIZEALL,OCR_NO,OCR_HAND,OCR_HELP,OCR_SIZE,OCR_ICON,
-    OCR_PIN,OCR_PERSON
+// WinUser.h does not expose the OCR_* resource identifiers in every SDK.
+constexpr DWORD systemCursorIds[]={
+    32512,32513,32515,32516, // arrow, I-beam, crosshair, up arrow
+    32642,32643,32644,32645,32646, // resize and move cursors
+    32648,32649,32651,32640,32641, // unavailable, hand, help, legacy size/icon
+    32671,32672 // pin and person (when supplied by the active cursor scheme)
 };
 bool CaptureSystemCursors(){
     if(!systemCursorBackups.empty())return true;
