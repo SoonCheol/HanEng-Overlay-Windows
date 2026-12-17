@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cstring>
 #include <cwctype>
+#include <cmath>
+#include <utility>
 #include "badges.h"
 
 #ifndef APP_VERSION
@@ -297,7 +299,7 @@ bool CaptureSystemCursors(){
 }
 bool RestoreSystemCursors(bool releaseBackups){
     bool success=true;
-    if(systemCursorsActive){
+    if(systemCursorsActive||!systemCursorBackups.empty()){
         for(const auto& item:systemCursorBackups){
             HCURSOR copy=reinterpret_cast<HCURSOR>(CopyIcon(reinterpret_cast<HICON>(item.original)));
             if(!copy||!SetSystemCursor(copy,item.id)){
@@ -394,8 +396,25 @@ void ScanTooltipWindows(){
     EnumWindows(CollectTooltipWindow,reinterpret_cast<LPARAM>(&context));
 }
 void Follow(){
-    CURSORINFO ci{};ci.cbSize=sizeof(ci);
     int lang=language.load();
+    if(integratedMode){
+        if(IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);
+        if(!enabled||lang<0){
+            if(systemCursorsActive)RestoreSystemCursors(false);
+            return;
+        }
+        if(!systemCursorsActive||activeCursorLanguage!=lang){
+            if(!ApplySystemCursorBadges(lang)){
+                RestoreSystemCursors(true);
+                integratedMode=false;WriteSetting(L"DisplayMode",0);
+                MessageBoxW(host,L"시스템 커서를 변경하지 못했습니다. 기존 커서 옆 아이콘 방식으로 전환합니다.",L"HanEng Overlay",MB_ICONWARNING);
+                shownLanguage=-1;lastPos={LONG_MIN,LONG_MIN};
+            }
+        }
+        return;
+    }
+    if(systemCursorsActive||!systemCursorBackups.empty())RestoreSystemCursors(true);
+    CURSORINFO ci{};ci.cbSize=sizeof(ci);
     if(!enabled||lang<0||!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)){
         if(IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);
         return;
@@ -539,30 +558,36 @@ void AddTray(){
     Shell_NotifyIconW(NIM_ADD,&tray);
 }
 void Menu(){
-    HMENU m=CreatePopupMenu(),sz=CreatePopupMenu(),op=CreatePopupMenu(),pos=CreatePopupMenu();
+    HMENU m=CreatePopupMenu(),sz=CreatePopupMenu(),op=CreatePopupMenu(),pos=CreatePopupMenu(),mode=CreatePopupMenu();
     AppendMenuW(m,MF_STRING|MF_GRAYED,0,L"HanEng Overlay " APP_VERSION);
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING|(enabled?MF_CHECKED:0),1,L"커서 아이콘 표시");
+    AppendMenuW(mode,MF_STRING|(integratedMode?MF_CHECKED:0),7,L"커서 자체에 표시");
+    AppendMenuW(mode,MF_STRING|(!integratedMode?MF_CHECKED:0),8,L"커서 옆에 표시");
+    AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(mode),L"표시 방식");
     const int sizes[]={16,20,24,28,32,40};
     for(int i=0;i<6;i++){auto s=std::to_wstring(sizes[i])+L" px";AppendMenuW(sz,MF_STRING|(logicalSize==sizes[i]?MF_CHECKED:0),100+i,s.c_str());}
-    AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(sz),L"아이콘 크기");
+    AppendMenuW(m,(integratedMode?MF_GRAYED:0)|MF_POPUP,reinterpret_cast<UINT_PTR>(sz),L"아이콘 크기");
     const int alphas[]={255,204,153};
     for(int i=0;i<3;i++){auto s=std::to_wstring(100-i*20)+L"%";AppendMenuW(op,MF_STRING|(opacity==alphas[i]?MF_CHECKED:0),200+i,s.c_str());}
     AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(op),L"불투명도");
     AppendMenuW(pos,MF_STRING|(offsetX==12?MF_CHECKED:0),301,L"가깝게");
     AppendMenuW(pos,MF_STRING|(offsetX==18?MF_CHECKED:0),302,L"기본");
     AppendMenuW(pos,MF_STRING|(offsetX==28?MF_CHECKED:0),303,L"멀게");
-    AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(pos),L"아이콘 위치");
+    AppendMenuW(m,(integratedMode?MF_GRAYED:0)|MF_POPUP,reinterpret_cast<UINT_PTR>(pos),L"아이콘 위치");
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING|(StartupEnabled()?MF_CHECKED:0),2,L"Windows 시작 시 실행");
     AppendMenuW(m,MF_STRING|(autoUpdate?MF_CHECKED:0),3,L"자동 업데이트 확인");
-    AppendMenuW(m,MF_STRING|(avoidTooltips?MF_CHECKED:0),6,L"툴팁 자동 회피");
+    AppendMenuW(m,(integratedMode?MF_GRAYED:0)|MF_STRING|(avoidTooltips?MF_CHECKED:0),6,L"툴팁 자동 회피");
+    AppendMenuW(m,MF_STRING,9,L"시스템 커서 원상복구");
     AppendMenuW(m,MF_STRING,4,L"업데이트 확인");
     AppendMenuW(m,MF_STRING,5,L"종료");
     POINT p{};GetCursorPos(&p);SetForegroundWindow(host);
     UINT cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,p.x,p.y,0,host,nullptr);
     PostMessageW(host,WM_NULL,0,0);DestroyMenu(m);
     if(cmd==1){enabled=!enabled;WriteSetting(L"Enabled",enabled);}
+    else if(cmd==7){if(!SetIntegratedMode(true))MessageBoxW(host,L"시스템 커서를 백업하거나 변경하지 못했습니다.",L"HanEng Overlay",MB_ICONERROR);}
+    else if(cmd==8||cmd==9){SetIntegratedMode(false);}
     else if(cmd==2)ToggleStartup();
     else if(cmd==3){autoUpdate=!autoUpdate;WriteSetting(L"AutoUpdate",autoUpdate);if(autoUpdate)CheckUpdate(false);}
     else if(cmd==6){avoidTooltips=!avoidTooltips;WriteSetting(L"AvoidTooltips",avoidTooltips);lastAvoidCandidate=0;lastTooltipScan=0;if(!avoidTooltips)cachedTooltipRects.clear();}
@@ -579,7 +604,8 @@ LRESULT CALLBACK HostProc(HWND h,UINT msg,WPARAM w,LPARAM l){
     if(msg==taskbarCreated){AddTray();return 0;}
     if(msg==TRAY){if(l==WM_RBUTTONUP||l==WM_LBUTTONUP||l==WM_CONTEXTMENU)Menu();return 0;}
     if(msg==WM_CLOSE){DestroyWindow(h);return 0;}
-    if(msg==WM_DESTROY){Shell_NotifyIconW(NIM_DELETE,&tray);PostQuitMessage(0);return 0;}
+    if(msg==WM_ENDSESSION&&w)RestoreSystemCursors(true);
+    if(msg==WM_DESTROY){RestoreSystemCursors(true);Shell_NotifyIconW(NIM_DELETE,&tray);PostQuitMessage(0);return 0;}
     return DefWindowProcW(h,msg,w,l);
 }
 LRESULT CALLBACK OverlayProc(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -602,7 +628,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR args,int){
     offsetX=static_cast<int>(std::clamp(ReadSetting(L"OffsetX",18),12UL,28UL));
     offsetY=static_cast<int>(std::clamp(ReadSetting(L"OffsetY",24),18UL,34UL));
     opacity=static_cast<int>(std::clamp(ReadSetting(L"Opacity",255),153UL,255UL));
-    enabled=ReadSetting(L"Enabled",1)!=0;autoUpdate=ReadSetting(L"AutoUpdate",1)!=0;avoidTooltips=ReadSetting(L"AvoidTooltips",1)!=0;
+    enabled=ReadSetting(L"Enabled",1)!=0;autoUpdate=ReadSetting(L"AutoUpdate",1)!=0;avoidTooltips=ReadSetting(L"AvoidTooltips",1)!=0;integratedMode=ReadSetting(L"DisplayMode",1)!=0;
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};wc.hInstance=inst;wc.lpfnWndProc=HostProc;wc.lpszClassName=L"HanEngHost";
     if(!RegisterClassW(&wc))return 1;
@@ -612,6 +638,10 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR args,int){
     overlay=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,L"HanEngBadge",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,inst,nullptr);
     if(!host||!overlay)return 1;
     AddTray();
+    if(integratedMode&&!CaptureSystemCursors()){
+        integratedMode=false;WriteSetting(L"DisplayMode",0);
+        MessageBoxW(host,L"시스템 커서를 읽지 못해 기존 커서 옆 아이콘 방식으로 시작합니다.",L"HanEng Overlay",MB_ICONWARNING);
+    }
     std::thread tracker(TrackLanguage);
     if(autoUpdate&&std::wstring(args).find(L"--updated")==std::wstring::npos)CheckUpdate(false);
     HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_ALL_ACCESS);
