@@ -30,7 +30,7 @@ for row in range(9):
 us=flag.crop((round(W*.12),0,round(W*.12)+N,N))
 mask=Image.new('L',(N,N)); ImageDraw.Draw(mask).ellipse((0,0,N-1,N-1),fill=255)
 out=root/'generated';out.mkdir(exist_ok=True)
-lines=['#pragma once','constexpr int BADGE_N=96;']
+lines=['#pragma once','constexpr int BADGE_N=96;','constexpr int FLAG_N=96;']
 for name,im in [('ko',ko),('en',us)]:
     # Unframed flag textures are used to fill the cursor silhouette itself.
     texture=im.resize((96,96),Image.Resampling.LANCZOS).convert('RGBA')
