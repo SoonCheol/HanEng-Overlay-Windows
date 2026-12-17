@@ -149,8 +149,8 @@ bool GetMaskPixel(const std::vector<BYTE>& bits,int stride,int width,int height,
     int row=height-1-y; // GetDIBits with a positive height returns bottom-up rows.
     return (bits[static_cast<size_t>(row)*stride+x/8]&(0x80>>(x&7)))!=0;
 }
-HCURSOR CreateCursorWithFlagFill(HCURSOR original,int lang,DWORD cursorId){
-    if(!original)return nullptr;
+HCURSOR CreateCursorWithText(HCURSOR original,int lang,DWORD cursorId){
+    if(!original||cursorId!=32512)return nullptr;
     ICONINFO sourceInfo{};
     if(!GetIconInfo(original,&sourceInfo))return nullptr;
     BITMAP colorBm{},maskBm{};
@@ -175,16 +175,16 @@ HCURSOR CreateCursorWithFlagFill(HCURSOR original,int lang,DWORD cursorId){
     sourceInfo32.bmiHeader.biCompression=BI_RGB;
     void* sourceRaw=nullptr;
     HBITMAP sourceBitmap=CreateDIBSection(nullptr,&sourceInfo32,DIB_RGB_COLORS,&sourceRaw,nullptr,0);
-    HDC dc=CreateCompatibleDC(nullptr);
-    if(!sourceBitmap||!sourceRaw||!dc){
+    HDC sourceDc=CreateCompatibleDC(nullptr);
+    if(!sourceBitmap||!sourceRaw||!sourceDc){
         if(sourceBitmap)DeleteObject(sourceBitmap);
-        if(dc)DeleteDC(dc);
+        if(sourceDc)DeleteDC(sourceDc);
         cleanupSource();return nullptr;
     }
-    HGDIOBJ oldBitmap=SelectObject(dc,sourceBitmap);
-    DrawIconEx(dc,0,0,original,width,height,0,nullptr,DI_NORMAL);
-    SelectObject(dc,oldBitmap);
-    DeleteDC(dc);
+    HGDIOBJ oldSourceBitmap=SelectObject(sourceDc,sourceBitmap);
+    DrawIconEx(sourceDc,0,0,original,width,height,0,nullptr,DI_NORMAL);
+    SelectObject(sourceDc,oldSourceBitmap);
+    DeleteDC(sourceDc);
 
     const size_t pixelBytes=static_cast<size_t>(width)*height*4;
     const auto* drawn=static_cast<const BYTE*>(sourceRaw);
@@ -198,7 +198,7 @@ HCURSOR CreateCursorWithFlagFill(HCURSOR original,int lang,DWORD cursorId){
     for(size_t i=3;i<pixelBytes;i+=4)if(sourcePixels[i]!=0){hasAlpha=true;break;}
     std::vector<BYTE> silhouette(static_cast<size_t>(width)*height,0);
     for(int y=0;y<height;y++)for(int x=0;x<width;x++){
-        BYTE* px=sourcePixels.data()+(static_cast<size_t>(y)*width+x)*4;
+        const BYTE* px=sourcePixels.data()+(static_cast<size_t>(y)*width+x)*4;
         BYTE alpha=0;
         if(monochrome&&hasMask){
             const bool andBit=GetMaskPixel(sourceMask,sourceMaskStride,width,sourceMaskHeight,x,y);
@@ -237,77 +237,73 @@ HCURSOR CreateCursorWithFlagFill(HCURSOR original,int lang,DWORD cursorId){
         if(x<0||x>=width||y<0||y>=height)return false;
         return silhouette[static_cast<size_t>(y)*width+x]>=24;
     };
+
+    // Black cursor body with a white outer outline for visibility on dark backgrounds.
     for(int oy=0;oy<outputHeight;oy++)for(int ox=0;ox<outputWidth;ox++){
         const int sx=ox-border,sy=oy-border;
         BYTE* dst=outputPixels+(static_cast<size_t>(oy)*outputWidth+ox)*4;
         if(insideAt(sx,sy)){
-            bool edge=false;
-            for(int dy=-1;dy<=1&&!edge;dy++)for(int dx=-1;dx<=1;dx++){
-                if((dx||dy)&&!insideAt(sx+dx,sy+dy)){edge=true;break;}
-            }
-            const BYTE alpha=silhouette[static_cast<size_t>(sy)*width+sx];
-            if(edge){
-                dst[0]=dst[1]=dst[2]=alpha;dst[3]=alpha;
-            }else{
-                const BYTE* src=sourcePixels.data()+(static_cast<size_t>(sy)*width+sx)*4;
-                const BYTE a=hasAlpha?src[3]:alpha;
-                dst[0]=static_cast<BYTE>((static_cast<unsigned>(src[0])*a+127)/255);
-                dst[1]=static_cast<BYTE>((static_cast<unsigned>(src[1])*a+127)/255);
-                dst[2]=static_cast<BYTE>((static_cast<unsigned>(src[2])*a+127)/255);
-                dst[3]=a;
-            }
+            dst[0]=dst[1]=dst[2]=0;
+            dst[3]=silhouette[static_cast<size_t>(sy)*width+sx];
         }else{
             bool nearShape=false;
             for(int dy=-border;dy<=border&&!nearShape;dy++)for(int dx=-border;dx<=border;dx++){
                 if(insideAt(sx+dx,sy+dy)){nearShape=true;break;}
             }
-            if(nearShape){dst[0]=0;dst[1]=0;dst[2]=0;dst[3]=255;}
+            if(nearShape){dst[0]=dst[1]=dst[2]=255;dst[3]=255;}
         }
     }
 
-    if(cursorId==32512&&width>=24&&height>=24){
-        // The flag is a rectangular inset INSIDE the arrow body, never a floating side badge.
-        const int panelWidth=std::max(12,std::min(width,height)*52/100);
-        const int panelHeight=std::max(8,panelWidth*FLAG_H/FLAG_W);
-        const int panelLeft=0;
-        const int panelTop=height*48/100;
-        const BYTE* panel=(lang==1)?flag_ko:flag_en;
-        for(int py=0;py<panelHeight;py++)for(int px=0;px<panelWidth;px++){
-            const int sx=panelLeft+px,sy=panelTop+py;
-            if(!insideAt(sx,sy))continue;
-            const int tx=std::min(FLAG_W-1,px*FLAG_W/panelWidth);
-            const int ty=std::min(FLAG_H-1,py*FLAG_H/panelHeight);
-            const BYTE* src=panel+(static_cast<size_t>(ty)*FLAG_W+tx)*4;
-            const unsigned clipAlpha=silhouette[static_cast<size_t>(sy)*width+sx];
-            const unsigned sa=static_cast<unsigned>(src[3])*clipAlpha/255;
-            if(!sa)continue;
-            BYTE* dst=outputPixels+(static_cast<size_t>(sy+border)*outputWidth+(sx+border))*4;
-            const unsigned inverse=255-sa;
-            for(int c=0;c<3;c++){
-                const unsigned sc=static_cast<unsigned>(src[c])*clipAlpha/255;
-                dst[c]=static_cast<BYTE>(std::min(255u,sc+(static_cast<unsigned>(dst[c])*inverse+127)/255));
-            }
-            dst[3]=static_cast<BYTE>(std::min(255u,sa+(static_cast<unsigned>(dst[3])*inverse+127)/255));
-        }
-    }else if(cursorId==32513){
-        // Keep the narrow I-beam recognizable while giving its stem a distinct state color.
-        const int center=width/2;
-        for(int y=height/5;y<(height*4)/5;y++)for(int x=std::max(0,center-1);x<=std::min(width-1,center+1);x++){
-            if(!insideAt(x,y))continue;
-            BYTE* dst=outputPixels+(static_cast<size_t>(y+border)*outputWidth+(x+border))*4;
-            BYTE red=0,green=0,blue=0;
-            if(lang==1){
-                if(y<height/2){red=205;green=46;blue=58;}
-                else{red=0;green=71;blue=160;}
-            }else{
-                const int band=(y*6)/std::max(1,height);
-                if(band==0||band==1){red=23;green=54;blue=93;}
-                else if(band%2==0){red=178;green=34;blue=52;}
-                else{red=255;green=255;blue=255;}
-            }
-            dst[0]=blue;dst[1]=green;dst[2]=red;dst[3]=255;
-        }
+    // Draw the white language character into a separate mask, then clip it to the cursor body.
+    BITMAPINFO glyphInfo{};
+    glyphInfo.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    glyphInfo.bmiHeader.biWidth=width;
+    glyphInfo.bmiHeader.biHeight=-height;
+    glyphInfo.bmiHeader.biPlanes=1;
+    glyphInfo.bmiHeader.biBitCount=32;
+    glyphInfo.bmiHeader.biCompression=BI_RGB;
+    void* glyphRaw=nullptr;
+    HBITMAP glyphBitmap=CreateDIBSection(nullptr,&glyphInfo,DIB_RGB_COLORS,&glyphRaw,nullptr,0);
+    HDC glyphDc=CreateCompatibleDC(nullptr);
+    if(!glyphBitmap||!glyphRaw||!glyphDc){
+        if(glyphBitmap)DeleteObject(glyphBitmap);
+        if(glyphDc)DeleteDC(glyphDc);
+        DeleteObject(outputBitmap);
+        return nullptr;
     }
+    std::memset(glyphRaw,0,pixelBytes);
+    HGDIOBJ oldGlyphBitmap=SelectObject(glyphDc,glyphBitmap);
+    SetBkMode(glyphDc,TRANSPARENT);
+    SetTextColor(glyphDc,RGB(255,255,255));
+    const int glyphHeight=std::max(8,std::min(width,height)*44/100);
+    HFONT font=CreateFontW(-glyphHeight,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,
+        DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,
+        DEFAULT_PITCH|FF_DONTCARE,lang==1?L"Malgun Gothic":L"Arial");
+    HGDIOBJ oldFont=font?SelectObject(glyphDc,font):nullptr;
+    RECT glyphRect{
+        std::max(0,width*2/100),
+        height*40/100,
+        std::max(1,width*66/100),
+        std::max(1,height*94/100)
+    };
+    const wchar_t* mark=lang==1?L"ㅎ":L"E";
+    DrawTextW(glyphDc,mark,1,&glyphRect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    if(oldFont)SelectObject(glyphDc,oldFont);
+    if(font)DeleteObject(font);
+    SelectObject(glyphDc,oldGlyphBitmap);
+    DeleteDC(glyphDc);
+
+    const auto* glyphPixels=static_cast<const BYTE*>(glyphRaw);
+    for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+        if(!insideAt(x,y))continue;
+        const BYTE* glyph=glyphPixels+(static_cast<size_t>(y)*width+x)*4;
+        const BYTE coverage=std::max(glyph[0],std::max(glyph[1],glyph[2]));
+        if(coverage<24)continue;
+        BYTE* dst=outputPixels+(static_cast<size_t>(y+border)*outputWidth+(x+border))*4;
+        dst[0]=dst[1]=dst[2]=coverage;
+        dst[3]=255;
+    }
+    DeleteObject(glyphBitmap);
 
     struct OutputMaskInfo { BITMAPINFOHEADER header; RGBQUAD colors[2]; } maskInfo{};
     maskInfo.header.biSize=sizeof(BITMAPINFOHEADER);
@@ -331,6 +327,7 @@ HCURSOR CreateCursorWithFlagFill(HCURSOR original,int lang,DWORD cursorId){
         if(outputPixels[(static_cast<size_t>(y)*outputWidth+x)*4+3]<16)
             maskBytes[static_cast<size_t>(y)*stride+x/8]|=static_cast<BYTE>(0x80>>(x&7));
     }
+
     ICONINFO resultInfo{};
     resultInfo.fIcon=FALSE;
     resultInfo.xHotspot=std::min(static_cast<DWORD>(outputWidth-1),sourceInfo.xHotspot+static_cast<DWORD>(border));
@@ -338,7 +335,8 @@ HCURSOR CreateCursorWithFlagFill(HCURSOR original,int lang,DWORD cursorId){
     resultInfo.hbmColor=outputBitmap;
     resultInfo.hbmMask=outputMask;
     HCURSOR result=reinterpret_cast<HCURSOR>(CreateIconIndirect(&resultInfo));
-    DeleteObject(outputMask);DeleteObject(outputBitmap);
+    DeleteObject(outputMask);
+    DeleteObject(outputBitmap);
     return result;
 }
 // WinUser.h does not expose the OCR_* resource identifiers in every SDK.
@@ -379,14 +377,14 @@ bool RestoreSystemCursors(bool releaseBackups){
     }
     return success;
 }
-bool ApplySystemCursorFlags(int lang){
+bool ApplySystemCursorText(int lang){
     if(activeCursorLanguage==lang&&systemCursorsActive&&activeCursorOpacity==opacity)return true;
     if(systemCursorBackups.empty()&&!CaptureSystemCursors())return false;
     std::vector<std::pair<DWORD,HCURSOR>> replacements;
     replacements.reserve(systemCursorBackups.size());
     for(const auto& item:systemCursorBackups){
-        if(item.id!=32512&&item.id!=32513)continue;
-        HCURSOR custom=CreateCursorWithFlagFill(item.original,lang,item.id);
+        if(item.id!=32512)continue;
+        HCURSOR custom=CreateCursorWithText(item.original,lang,item.id);
         if(custom)replacements.push_back({item.id,custom});
     }
     if(replacements.empty())return false;
@@ -412,7 +410,7 @@ bool SetIntegratedMode(bool useIntegrated){
         if(enabled&&!CaptureSystemCursors())return false;
         integratedMode=true;WriteSetting(L"DisplayMode",1);
         int lang=language.load();
-        if(enabled&&lang>=0&&!ApplySystemCursorFlags(lang)){
+        if(enabled&&lang>=0&&!ApplySystemCursorText(lang)){
             RestoreSystemCursors(true);
             integratedMode=false;WriteSetting(L"DisplayMode",0);
             return false;
@@ -468,7 +466,7 @@ void Follow(){
             return;
         }
         if(!systemCursorsActive||activeCursorLanguage!=lang||activeCursorOpacity!=opacity){
-            if(!ApplySystemCursorFlags(lang)){
+            if(!ApplySystemCursorText(lang)){
                 RestoreSystemCursors(true);
                 integratedMode=false;WriteSetting(L"DisplayMode",0);
                 MessageBoxW(host,L"시스템 커서를 변경하지 못했습니다. 기존 커서 옆 아이콘 방식으로 전환합니다.",L"HanEng Overlay",MB_ICONWARNING);
@@ -626,7 +624,7 @@ void Menu(){
     AppendMenuW(m,MF_STRING|MF_GRAYED,0,L"HanEng Overlay " APP_VERSION);
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING|(enabled?MF_CHECKED:0),1,L"커서 아이콘 표시");
-    AppendMenuW(mode,MF_STRING|(integratedMode?MF_CHECKED:0),7,L"커서 몸체에 국기 표시");
+    AppendMenuW(mode,MF_STRING|(integratedMode?MF_CHECKED:0),7,L"커서 안에 ㅎ / E 표시");
     AppendMenuW(mode,MF_STRING|(!integratedMode?MF_CHECKED:0),8,L"커서 옆에 표시");
     AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(mode),L"표시 방식");
     const int sizes[]={16,20,24,28,32,40};
