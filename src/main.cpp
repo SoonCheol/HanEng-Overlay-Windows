@@ -275,16 +275,18 @@ HCURSOR CreateCursorWithText(HCURSOR original,int lang,DWORD cursorId){
     HGDIOBJ oldGlyphBitmap=SelectObject(glyphDc,glyphBitmap);
     SetBkMode(glyphDc,TRANSPARENT);
     SetTextColor(glyphDc,RGB(255,255,255));
-    const int glyphHeight=std::max(8,std::min(width,height)*44/100);
+    // Place the mark in the visual center of the arrow head, not down on its narrow tail.
+    // The pointer's useful filled area is in the upper-left portion of its bitmap.
+    const int glyphHeight=std::max(8,std::min(width,height)*42/100);
     HFONT font=CreateFontW(-glyphHeight,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,
         DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,
         DEFAULT_PITCH|FF_DONTCARE,lang==1?L"Malgun Gothic":L"Arial");
     HGDIOBJ oldFont=font?SelectObject(glyphDc,font):nullptr;
     RECT glyphRect{
-        std::max(0,width*2/100),
-        height*40/100,
-        std::max(1,width*66/100),
-        std::max(1,height*94/100)
+        0,
+        height*5/100,
+        std::max(1,width*56/100),
+        std::max(1,height*58/100)
     };
     const wchar_t* mark=lang==1?L"ㅎ":L"E";
     DrawTextW(glyphDc,mark,1,&glyphRect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
