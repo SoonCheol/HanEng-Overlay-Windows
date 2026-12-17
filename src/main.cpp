@@ -345,7 +345,7 @@ bool ApplySystemCursorBadges(int lang){
 }
 bool SetIntegratedMode(bool useIntegrated){
     if(useIntegrated){
-        if(!CaptureSystemCursors())return false;
+        if(enabled&&!CaptureSystemCursors())return false;
         integratedMode=true;WriteSetting(L"DisplayMode",1);
         int lang=language.load();
         if(enabled&&lang>=0&&!ApplySystemCursorBadges(lang)){
@@ -638,7 +638,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR args,int){
     overlay=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,L"HanEngBadge",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,inst,nullptr);
     if(!host||!overlay)return 1;
     AddTray();
-    if(integratedMode&&!CaptureSystemCursors()){
+    if(integratedMode&&enabled&&!CaptureSystemCursors()){
         integratedMode=false;WriteSetting(L"DisplayMode",0);
         MessageBoxW(host,L"시스템 커서를 읽지 못해 기존 커서 옆 아이콘 방식으로 시작합니다.",L"HanEng Overlay",MB_ICONWARNING);
     }
