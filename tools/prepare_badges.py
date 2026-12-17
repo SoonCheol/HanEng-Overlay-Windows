@@ -30,57 +30,7 @@ for row in range(9):
 us=flag.crop((round(W*.12),0,round(W*.12)+N,N))
 mask=Image.new('L',(N,N)); ImageDraw.Draw(mask).ellipse((0,0,N-1,N-1),fill=255)
 out=root/'generated';out.mkdir(exist_ok=True)
-FLAG_W=96
-FLAG_H=64
-lines=['#pragma once','constexpr int BADGE_N=96;','constexpr int FLAG_W=96;','constexpr int FLAG_H=64;']
-
-def draw_trigram(draw,x,y,broken):
-    for row,is_broken in enumerate(broken):
-        yy=y+row*7
-        if is_broken:
-            draw.rectangle((x,yy,x+7,yy+3),fill='#111111')
-            draw.rectangle((x+11,yy,x+18,yy+3),fill='#111111')
-        else:
-            draw.rectangle((x,yy,x+18,yy+3),fill='#111111')
-
-# Korean flag panel: full white field, large Taegeuk, and all four trigrams.
-cursor_ko=Image.new('RGBA',(FLAG_W,FLAG_H),(255,255,255,255))
-kd=ImageDraw.Draw(cursor_ko)
-draw_trigram(kd,5,7,[False,False,False])
-draw_trigram(kd,73,7,[True,False,True])
-draw_trigram(kd,5,40,[False,True,False])
-draw_trigram(kd,73,40,[True,True,True])
-taegeuk=ko.resize((40,40),Image.Resampling.LANCZOS)
-cursor_ko.paste(taegeuk,(28,12))
-kd.ellipse((27,11,69,53),outline='#111111',width=2)
-kd.rectangle((0,0,95,63),outline='#111111',width=3)
-kd.rectangle((3,3,92,60),outline='white',width=2)
-
-# US flag panel: thick red/white stripes and an oversized star in the blue canton.
-cursor_en=Image.new('RGBA',(FLAG_W,FLAG_H),(255,255,255,255))
-ed=ImageDraw.Draw(cursor_en)
-for i in range(13):
-    if i%2==0:
-        y0=round(i*FLAG_H/13);y1=round((i+1)*FLAG_H/13)
-        ed.rectangle((3,y0,92,y1),fill='#B22234')
-canton_w=39;canton_h=35
-ed.rectangle((3,3,3+canton_w,3+canton_h),fill='#17365D')
-star=[]
-for i in range(10):
-    radius=12 if i%2==0 else 5
-    angle=-math.pi/2+i*math.pi/5
-    star.append((22+math.cos(angle)*radius,20+math.sin(angle)*radius))
-ed.polygon(star,fill='white')
-ed.rectangle((0,0,95,63),outline='#111111',width=3)
-ed.rectangle((3,3,92,60),outline='white',width=2)
-
-for name,texture in [('ko',cursor_ko),('en',cursor_en)]:
-    texture_values=[]
-    for rr,gg,bb,aa in texture.getdata():
-        texture_values.extend((round(bb*aa/255),round(gg*aa/255),round(rr*aa/255),aa))
-    lines.append('constexpr unsigned char flag_'+name+'[] = {')
-    for i in range(0,len(texture_values),32): lines.append(','.join(map(str,texture_values[i:i+32]))+',')
-    lines.append('};')
+lines=['#pragma once','constexpr int BADGE_N=96;']
 for name,im in [('ko',ko),('en',us)]:
     # Preserve the tray/application icon; add borders only to the cursor badges.
     if name=='ko':
