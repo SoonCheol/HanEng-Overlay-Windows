@@ -30,6 +30,8 @@ for row in range(9):
 us=flag.crop((round(W*.12),0,round(W*.12)+N,N))
 mask=Image.new('L',(N,N)); ImageDraw.Draw(mask).ellipse((0,0,N-1,N-1),fill=255)
 out=root/'generated';out.mkdir(exist_ok=True)
+FLAG_W=96
+FLAG_H=64
 lines=['#pragma once','constexpr int BADGE_N=96;','constexpr int FLAG_W=96;','constexpr int FLAG_H=64;']
 
 def draw_trigram(draw,x,y,broken):
