@@ -439,7 +439,7 @@ void Follow(){
             return;
         }
         if(!systemCursorsActive||activeCursorLanguage!=lang||activeCursorOpacity!=opacity){
-            if(!ApplySystemCursorBadges(lang)){
+            if(!ApplySystemCursorFlags(lang)){
                 RestoreSystemCursors(true);
                 integratedMode=false;WriteSetting(L"DisplayMode",0);
                 MessageBoxW(host,L"시스템 커서를 변경하지 못했습니다. 기존 커서 옆 아이콘 방식으로 전환합니다.",L"HanEng Overlay",MB_ICONWARNING);
