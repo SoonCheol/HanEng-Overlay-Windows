@@ -28,6 +28,9 @@ HANDLE exitEvent,updateProcess;
 std::atomic<bool> stop{false};
 std::atomic<int> language{-1};
 int logicalSize=20,offsetX=18,offsetY=24,opacity=255;
+bool centerOnCursor=false;
+HCURSOR cachedGeometryCursor=nullptr;
+int cachedCursorWidth=32,cachedCursorHeight=32,cachedHotspotX=0,cachedHotspotY=0;
 bool enabled=true,autoUpdate=true,avoidTooltips=true,integratedMode=true;
 struct SystemCursorBackup { DWORD id; HCURSOR original; };
 std::vector<SystemCursorBackup> systemCursorBackups;
@@ -231,6 +234,28 @@ BOOL CALLBACK CollectTooltipWindow(HWND hwnd,LPARAM param){
         context->rects->push_back(rect);
     return TRUE;
 }
+void GetCursorGeometry(HCURSOR cursor,int& width,int& height,int& hotspotX,int& hotspotY){
+    if(cursor!=cachedGeometryCursor){
+        cachedCursorWidth=32;cachedCursorHeight=32;cachedHotspotX=0;cachedHotspotY=0;
+        ICONINFO info{};
+        if(cursor&&GetIconInfo(cursor,&info)){
+            BITMAP bitmap{};
+            if(info.hbmColor&&GetObjectW(info.hbmColor,sizeof(bitmap),&bitmap)){
+                cachedCursorWidth=bitmap.bmWidth;cachedCursorHeight=bitmap.bmHeight;
+            }else if(info.hbmMask&&GetObjectW(info.hbmMask,sizeof(bitmap),&bitmap)){
+                cachedCursorWidth=bitmap.bmWidth;
+                cachedCursorHeight=std::max(1,bitmap.bmHeight/2);
+            }
+            cachedHotspotX=static_cast<int>(info.xHotspot);
+            cachedHotspotY=static_cast<int>(info.yHotspot);
+            if(info.hbmColor)DeleteObject(info.hbmColor);
+            if(info.hbmMask)DeleteObject(info.hbmMask);
+        }
+        cachedGeometryCursor=cursor;
+    }
+    width=cachedCursorWidth;height=cachedCursorHeight;
+    hotspotX=cachedHotspotX;hotspotY=cachedHotspotY;
+}
 bool BadgeOverlapsTooltip(POINT point,int size,const std::vector<RECT>& rects){
     RECT badge{point.x,point.y,point.x+size,point.y+size};
     for(const RECT& tip:rects){
@@ -282,10 +307,18 @@ void Follow(){
     RECT bounds{};
     if(GetMonitorInfoW(monitor,&mi))bounds=mi.rcMonitor;
     else{bounds.left=0;bounds.top=0;bounds.right=GetSystemMetrics(SM_CXSCREEN);bounds.bottom=GetSystemMetrics(SM_CYSCREEN);}
-    // Candidate 0 is the user's selected close/default/far position. Remaining positions
-    // move around the cursor while preserving the same cursor-relative spacing.
+    // Candidate 0 is the selected position. In center mode, align the badge center
+    // with the actual cursor bitmap center, accounting for its hotspot and DPI-sized cursor.
+    POINT primary{p.x+dx,p.y+dy};
+    if(centerOnCursor){
+        int cursorWidth=32,cursorHeight=32,hotspotX=0,hotspotY=0;
+        GetCursorGeometry(ci.hCursor,cursorWidth,cursorHeight,hotspotX,hotspotY);
+        primary.x=p.x-hotspotX+(cursorWidth-size)/2;
+        primary.y=p.y-hotspotY+(cursorHeight-size)/2;
+    }
+    // Remaining positions are tooltip-avoidance escape locations around the cursor.
     POINT candidates[8]={
-        {p.x+dx,p.y+dy},
+        primary,
         {p.x-dx-size,p.y+dy},
         {p.x+dx,p.y-dy-size},
         {p.x-dx-size,p.y-dy-size},
@@ -424,9 +457,10 @@ void Menu(){
     const int alphas[]={255,204,153};
     for(int i=0;i<3;i++){auto s=std::to_wstring(100-i*20)+L"%";AppendMenuW(op,MF_STRING|(opacity==alphas[i]?MF_CHECKED:0),200+i,s.c_str());}
     AppendMenuW(m,(integratedMode?MF_GRAYED:0)|MF_POPUP,reinterpret_cast<UINT_PTR>(op),L"불투명도");
-    AppendMenuW(pos,MF_STRING|(offsetX==12?MF_CHECKED:0),301,L"가깝게");
-    AppendMenuW(pos,MF_STRING|(offsetX==18?MF_CHECKED:0),302,L"기본");
-    AppendMenuW(pos,MF_STRING|(offsetX==28?MF_CHECKED:0),303,L"멀게");
+    AppendMenuW(pos,MF_STRING|(!centerOnCursor&&offsetX==12?MF_CHECKED:0),301,L"가깝게");
+    AppendMenuW(pos,MF_STRING|(!centerOnCursor&&offsetX==18?MF_CHECKED:0),302,L"기본");
+    AppendMenuW(pos,MF_STRING|(!centerOnCursor&&offsetX==28?MF_CHECKED:0),303,L"멀게");
+    AppendMenuW(pos,MF_STRING|(centerOnCursor?MF_CHECKED:0),304,L"커서 중앙");
     AppendMenuW(m,(integratedMode?MF_GRAYED:0)|MF_POPUP,reinterpret_cast<UINT_PTR>(pos),L"아이콘 위치");
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING|(StartupEnabled()?MF_CHECKED:0),2,L"Windows 시작 시 실행");
@@ -448,9 +482,14 @@ void Menu(){
     else if(cmd==5)PostMessageW(host,WM_CLOSE,0,0);
     else if(cmd>=100&&cmd<106){logicalSize=sizes[cmd-100];WriteSetting(L"Size",logicalSize);}
     else if(cmd>=200&&cmd<203){opacity=alphas[cmd-200];WriteSetting(L"Opacity",opacity);}
+    else if(cmd==304){
+        centerOnCursor=true;WriteSetting(L"CenterOnCursor",1);lastAvoidCandidate=0;
+    }
     else if(cmd>=301&&cmd<=303){
         const int xs[]={12,18,28},ys[]={18,24,34};
+        centerOnCursor=false;WriteSetting(L"CenterOnCursor",0);
         offsetX=xs[cmd-301];offsetY=ys[cmd-301];WriteSetting(L"OffsetX",offsetX);WriteSetting(L"OffsetY",offsetY);
+        lastAvoidCandidate=0;
     }
 }
 LRESULT CALLBACK HostProc(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -480,6 +519,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR args,int){
     logicalSize=static_cast<int>(std::clamp(ReadSetting(L"Size",20),16UL,40UL));
     offsetX=static_cast<int>(std::clamp(ReadSetting(L"OffsetX",18),12UL,28UL));
     offsetY=static_cast<int>(std::clamp(ReadSetting(L"OffsetY",24),18UL,34UL));
+    centerOnCursor=ReadSetting(L"CenterOnCursor",0)!=0;
     opacity=static_cast<int>(std::clamp(ReadSetting(L"Opacity",255),153UL,255UL));
     enabled=ReadSetting(L"Enabled",1)!=0;autoUpdate=ReadSetting(L"AutoUpdate",1)!=0;avoidTooltips=ReadSetting(L"AvoidTooltips",1)!=0;integratedMode=ReadSetting(L"DisplayMode",1)!=0;
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
