@@ -31,7 +31,7 @@ bool enabled=true,autoUpdate=true,avoidTooltips=true,integratedMode=true;
 struct SystemCursorBackup { DWORD id; HCURSOR original; };
 std::vector<SystemCursorBackup> systemCursorBackups;
 bool systemCursorsActive=false;
-int activeCursorLanguage=-1;
+int activeCursorLanguage=-1,activeCursorOpacity=-1;
 UINT taskbarCreated;
 int lastAvoidCandidate=0;
 ULONGLONG lastTooltipScan=0;
@@ -310,7 +310,7 @@ bool RestoreSystemCursors(bool releaseBackups){
         }
         if(!success)SystemParametersInfoW(SPI_SETCURSORS,0,nullptr,SPIF_SENDCHANGE);
     }
-    systemCursorsActive=false;activeCursorLanguage=-1;
+    systemCursorsActive=false;activeCursorLanguage=-1;activeCursorOpacity=-1;
     if(releaseBackups){
         for(auto& item:systemCursorBackups)if(item.original)DestroyIcon(reinterpret_cast<HICON>(item.original));
         systemCursorBackups.clear();
@@ -318,7 +318,7 @@ bool RestoreSystemCursors(bool releaseBackups){
     return success;
 }
 bool ApplySystemCursorBadges(int lang){
-    if(activeCursorLanguage==lang&&systemCursorsActive)return true;
+    if(activeCursorLanguage==lang&&systemCursorsActive&&activeCursorOpacity==opacity)return true;
     if(systemCursorBackups.empty()&&!CaptureSystemCursors())return false;
     std::vector<std::pair<DWORD,HCURSOR>> replacements;
     replacements.reserve(systemCursorBackups.size());
@@ -341,7 +341,7 @@ bool ApplySystemCursorBadges(int lang){
             if(replacements[i].second)DestroyIcon(reinterpret_cast<HICON>(replacements[i].second));
         return false;
     }
-    systemCursorsActive=true;activeCursorLanguage=lang;
+    systemCursorsActive=true;activeCursorLanguage=lang;activeCursorOpacity=opacity;
     return true;
 }
 bool SetIntegratedMode(bool useIntegrated){
@@ -404,7 +404,7 @@ void Follow(){
             if(systemCursorsActive)RestoreSystemCursors(false);
             return;
         }
-        if(!systemCursorsActive||activeCursorLanguage!=lang){
+        if(!systemCursorsActive||activeCursorLanguage!=lang||activeCursorOpacity!=opacity){
             if(!ApplySystemCursorBadges(lang)){
                 RestoreSystemCursors(true);
                 integratedMode=false;WriteSetting(L"DisplayMode",0);
