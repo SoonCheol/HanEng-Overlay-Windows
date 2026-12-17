@@ -32,6 +32,14 @@ mask=Image.new('L',(N,N)); ImageDraw.Draw(mask).ellipse((0,0,N-1,N-1),fill=255)
 out=root/'generated';out.mkdir(exist_ok=True)
 lines=['#pragma once','constexpr int BADGE_N=96;']
 for name,im in [('ko',ko),('en',us)]:
+    # Unframed flag textures are used to fill the cursor silhouette itself.
+    texture=im.resize((96,96),Image.Resampling.LANCZOS).convert('RGBA')
+    texture_values=[]
+    for rr,gg,bb,aa in texture.getdata():
+        texture_values.extend((round(bb*aa/255),round(gg*aa/255),round(rr*aa/255),aa))
+    lines.append('constexpr unsigned char flag_'+name+'[] = {')
+    for i in range(0,len(texture_values),32): lines.append(','.join(map(str,texture_values[i:i+32]))+',')
+    lines.append('};')
     # Preserve the tray/application icon; add borders only to the cursor badges.
     if name=='ko':
         app=im.copy()
@@ -62,4 +70,4 @@ for name,im in [('ko',ko),('en',us)]:
     for i in range(0,len(vals),32): lines.append(','.join(map(str,vals[i:i+32]))+',')
     lines.append('};')
 (out/'badges.h').write_text('\n'.join(lines),encoding='ascii')
-print('Original SHA-256 verified; unrotated crop and double-bordered cursor assets generated.')
+print('Original SHA-256 verified; unrotated flag textures and double-bordered overlay assets generated.')
