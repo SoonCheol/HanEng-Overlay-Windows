@@ -139,3 +139,6 @@ def create_cursors():
     cur_eng.save(out/'eng.png')
     cur_kor.save(out/'kor.png')
     print("Generated native Windows cursors: eng.cur and kor.cur (32x32, hotspot 1,1).")
+
+
+create_cursors()
